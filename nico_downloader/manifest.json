@@ -71,6 +71,7 @@
         "pocket/metadata.js",
         "pocket/audio-quality.js",
         "pocket/video-info.js",
+        "pocket/source-discovery.js",
         "pocket/aac-bridge.js"
       ]
     }

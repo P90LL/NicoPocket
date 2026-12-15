@@ -19,33 +19,19 @@ const NicoPocketArtwork = (() => {
     const stage = document.querySelector('.artwork-stage');
     const shell = document.querySelector('.app-shell');
     const preview = document.getElementById('artwork-preview');
-    let priorFocus, priorOverflow, priorAria, modalContext;
-    // Inert blocks user input; this also blocks accidental programmatic background events.
-    for (const name of ['click', 'pointerdown', 'mousedown', 'keydown', 'wheel', 'input', 'change']) {
-        shell.addEventListener(name, event => {
-            if (!dialog.open) return;
-            event.preventDefault(); event.stopImmediatePropagation();
-        }, { capture: true, passive: false });
-    }
-    for (const name of ['click', 'pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mouseup', 'input', 'change', 'keyup']) {
-        dialog.addEventListener(name, event => event.stopPropagation());
-    }
+    let modalContext;
+    const modalGuard = NicoPocketModalGuard.create({
+        dialog,
+        shell,
+        focusSelector: 'button:not(:disabled), input:not(:disabled), [tabindex="0"]',
+        focusFallback: () => canvas,
+        shellEvents: ['click', 'pointerdown', 'mousedown', 'keydown', 'wheel', 'input', 'change'],
+        dialogStopEvents: ['click', 'pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mouseup', 'input', 'change', 'keydown', 'keyup']
+    });
     dialog.addEventListener('wheel', event => {
         event.stopPropagation();
         if (!stage.contains(event.target)) event.preventDefault();
     }, { passive: false });
-    dialog.addEventListener('keydown', event => {
-        event.stopPropagation();
-        if (event.key === 'Escape') { event.preventDefault(); dialog.close(); return; }
-        if (event.key !== 'Tab') return;
-        const controls = [...dialog.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]')];
-        const first = controls[0], last = controls.at(-1);
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-    });
-    document.addEventListener('focusin', event => {
-        if (dialog.open && !dialog.contains(event.target)) canvas.focus();
-    });
     let editor, state, bitmap, controller, draft, dragging, generation = 0, pendingLoad;
     let sourcePreview = '', editedPreview = '', loading = false, exporting = false;
     const SIZE = NicoPocketPolicy.artworkSize;
@@ -213,13 +199,8 @@ const NicoPocketArtwork = (() => {
         document.getElementById('artwork-reset').disabled = false;
         modalContext = { sourceTabId: state.sourceTabId, videoId: state.videoId, sourceUrl: state.sourceUrl };
         void chrome.runtime.sendMessage({ kind: 'np:editor-modal', open: true, ...modalContext }).catch(() => {});
-        priorFocus = document.activeElement;
-        priorOverflow = document.documentElement.style.overflow;
-        priorAria = shell.getAttribute('aria-hidden');
-        dialog.showModal();
-        shell.inert = true; shell.setAttribute('aria-hidden', 'true');
-        document.documentElement.style.overflow = 'hidden';
-        canvas.focus({ preventScroll: true }); draw();
+        modalGuard.activate(canvas);
+        draw();
     }
     edit.addEventListener('click', () => { void open(); });
     localSource.addEventListener('click', () => localFile.click());
@@ -236,10 +217,7 @@ const NicoPocketArtwork = (() => {
         void chrome.runtime.sendMessage({ kind: 'np:editor-modal', open: false, ...modalContext }).catch(() => {});
         modalContext = null;
         draft = dragging = null; canvas.dataset.dragging = 'false';
-        shell.inert = false;
-        if (priorAria == null) shell.removeAttribute('aria-hidden'); else shell.setAttribute('aria-hidden', priorAria);
-        document.documentElement.style.overflow = priorOverflow || '';
-        if (priorFocus?.isConnected && !priorFocus.disabled) priorFocus.focus({ preventScroll: true });
+        modalGuard.restore();
     });
     document.getElementById('artwork-reset').addEventListener('click', () => {
         if (!draft || exporting) return;
@@ -269,6 +247,7 @@ const NicoPocketArtwork = (() => {
     stage.addEventListener('pointermove', event => {
         if (!draft || exporting || dragging?.id !== event.pointerId) return;
         const side = clamp(); const width = canvas.getBoundingClientRect().width;
+        if (!width) return;
         draft.x -= (event.clientX - dragging.x) * side / width;
         draft.y -= (event.clientY - dragging.y) * side / width;
         dragging.x = event.clientX; dragging.y = event.clientY; draw();

@@ -56,6 +56,10 @@ test('manifest.json content_scripts load order preserves NicoPocket dependency i
         indexOf('pocket/policy.js') < indexOf('pocket/video-info.js'),
         'pocket/policy.js must load before pocket/video-info.js'
     );
+    assert.ok(
+        indexOf('pocket/source-discovery.js') < indexOf('pocket/aac-bridge.js'),
+        'pocket/source-discovery.js must load before pocket/aac-bridge.js'
+    );
 });
 
 test('NicoWatchMetadata definition is isolated in pocket/watch-metadata-bridge.js and not duplicated in func/nicojson.js', () => {

@@ -27,5 +27,17 @@ globalThis.NicoPocketAudioQuality = {
         const below = ranked.filter(item => item.bitrate <= NicoPocketPolicy.standardBitrateKbps);
         const pool = requested === 'high' || !below.length ? ranked : below;
         return pool.reduce((best, item) => item.bitrate > best.bitrate ? item : best);
+    },
+    rewriteMasterManifest(manifestBody, selectedUri) {
+        if (typeof manifestBody !== 'string' || typeof selectedUri !== 'string' || !selectedUri) return null;
+        const lines = manifestBody.split(/\r?\n/);
+        const isAudio = line => /^#EXT-X-MEDIA:/.test(line) && /(?:[:,])TYPE=AUDIO(?:,|$)/.test(line);
+        const chosen = lines.find(line => isAudio(line) && line.match(/(?:[:,])URI="([^"]+)"/)?.[1] === selectedUri);
+        const group = chosen?.match(/(?:[:,])GROUP-ID="([^"]+)"/)?.[1];
+        if (!group || !lines.some(line => /^#EXT-X-STREAM-INF:/.test(line) && /,AUDIO="[^"]+"/.test(line))) return null;
+        // Keep the selected rendition first/only for FFmpeg's existing -map 0:a:0.
+        return lines.filter(line => !isAudio(line) || line === chosen)
+            .map(line => /^#EXT-X-STREAM-INF:/.test(line)
+                ? line.replace(/,AUDIO="[^"]+"/, ',AUDIO="' + group + '"') : line).join('\n');
     }
 };

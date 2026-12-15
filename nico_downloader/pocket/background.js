@@ -102,125 +102,176 @@ async function applyAACUpdate(id, changes) {
     }
     await chrome.storage.session.set({ 'np:aacJob': next });
 }
+const DISCOVERY_STAGES = Object.freeze([
+    'checking', 'initialization_pending', 'system_message_pending', 'hls_url_missing',
+    'source_ready', 'master_playlist_pending', 'master_playlist_missing', 'master_playlist_ready',
+    'audio_playlist_pending', 'audio_playlist_missing', 'audio_rendition_missing',
+    'audio_selection_failed', 'audio_source_ready', 'video_playlist_ready', 'source_invalidated'
+]);
+
+function validateArtworkBytes(candidate, context) {
+    const bytes = candidate?.bytes;
+    return candidate && context
+        && candidate.videoId === context.videoId
+        && candidate.sourceTabId === context.sourceTabId
+        && candidate.sourceUrl === context.sourceUrl
+        && candidate.thumbnailUrl === context.thumbnailUrl
+        && Array.isArray(bytes)
+        && bytes.length >= 4 && bytes.length <= NicoPocketPolicy.artworkMaxBytes
+        && bytes.every(value => Number.isInteger(value) && value >= 0 && value <= 255)
+        && bytes[0] === 255 && bytes[1] === 216 && bytes.at(-2) === 255 && bytes.at(-1) === 217
+        ? bytes : null;
+}
+
+function sanitizeSourceDiscovery(source) {
+    if (!source || !DISCOVERY_STAGES.includes(source.stage)) return undefined;
+    return {
+        stage: source.stage,
+        masterAvailable: source.masterAvailable === true,
+        systemMessageAvailable: source.systemMessageAvailable === true,
+        audioCandidateCount: Number.isFinite(source.audioCandidateCount)
+            ? Math.min(100, Math.max(0, source.audioCandidateCount)) : 0,
+        uiRestored: source.uiRestored === true,
+        failed: source.failed === true
+    };
+}
+
+function sanitizeAudioSelection(selection, requestedQuality) {
+    if (!selection) return undefined;
+    return {
+        requestedQuality,
+        selectedAudioId: typeof selection.selectedAudioId === 'string' && /^audio-[a-zA-Z0-9.-]+$/.test(selection.selectedAudioId)
+            ? selection.selectedAudioId.slice(0, 100) : null,
+        selectedBitrate: Number.isFinite(selection.selectedBitrate) && selection.selectedBitrate > 0
+            ? selection.selectedBitrate : null,
+        fallback: selection.fallback === true
+    };
+}
+
+globalThis.NicoPocketBackgroundHelpers = Object.freeze({
+    validateArtworkBytes,
+    sanitizeSourceDiscovery,
+    sanitizeAudioSelection
+});
+
+async function handleCheckSave(message) {
+    const state = (await chrome.storage.session.get('np:aacJob'))['np:aacJob'];
+    if (!state || state.id !== message.jobId || state.phase !== 'saving' || state.downloadId == null) return { ok: false };
+    const item = (await chrome.downloads.search({ id: state.downloadId }))[0];
+    if (!item) return { ok: false };
+    if (item.state === 'complete') await updateAAC(state.id, { phase: 'complete' });
+    else if (item.state === 'interrupted') await updateAAC(state.id, { phase: 'error', error: '保存が中断されました。Chromeの許可・保存先を確認して再試行してください。' });
+    else {
+        const bytes = Number.isFinite(item.bytesReceived) ? item.bytesReceived : 0;
+        const activity = bytes !== state.saveBytes ? Date.now() : state.saveActivityAt || state.saveReadyAt;
+        if (Date.now() - activity > NicoPocketPolicy.saveIdleTimeoutMs) {
+            await updateAAC(state.id, { phase: 'error', error: '保存待ちがタイムアウトしました。Chromeの許可・保存先を確認して再試行してください。' });
+        } else await updateAAC(state.id, { saveBytes: bytes, saveActivityAt: activity,
+            paused: item.paused === true, saveStatus: item.paused || !item.filename || bytes === 0 ? 'waiting' : 'writing' });
+    }
+    return { ok: true };
+}
+
+async function handleCancel(message) {
+    const stored = await chrome.storage.session.get('np:aacJob');
+    const state = stored['np:aacJob'];
+    if (state && state.id === message.jobId && !terminalAAC(state)) {
+        await updateAAC(state.id, { phase: 'error', error: '保存をキャンセルしました。再試行できます。' });
+    }
+    return { ok: true };
+}
+
+async function handleStart(message) {
+    const stored = await chrome.storage.session.get(['np:aacJob', 'np:videoContext']);
+    if (!terminalAAC(stored['np:aacJob'])) throw new Error('AACの処理中です。');
+    const context = stored['np:videoContext'];
+    if (!context || context.videoId !== message.videoId || context.sourceTabId !== message.sourceTabId
+        || context.sourceUrl !== message.sourceUrl) throw new Error('表示中の動画情報が変わりました。開き直してください。');
+    // JPEG bytes are forwarded for this request only, never stored in session state.
+    const artwork = validateArtworkBytes(message.artwork, context);
+    const state = { owner: 'nicopocket', id: crypto.randomUUID(), phase: 'starting', videoId: context.videoId,
+        requestedQuality: message.quality === 'high' ? 'high' : 'standard',
+        sourceTabId: context.sourceTabId, title: NicoPocketTitle.normalize(message.title, context.videoId), startedAt: Date.now(),
+        metadata: { uploader: context.uploader, sourceUrl: context.sourceUrl,
+            genre: context.genre, videoTags: context.videoTags, series: context.series, registeredAt: context.registeredAt,
+            metadataEdits: NicoPocketMetadata.normalizeEdits(message.metadataEdits) } };
+    await chrome.storage.session.set({ 'np:aacJob': state });
+    try {
+        // Receiver verifies the current watch ID again immediately before execution.
+        const reply = await chrome.tabs.sendMessage(context.sourceTabId, {
+            kind: 'np:aac-run', jobId: state.id, videoId: context.videoId, title: state.title, metadata: state.metadata, artwork, requestedQuality: state.requestedQuality, audioQualities: context.audioQualities
+        }, { frameId: 0 });
+        if (!reply?.ok) throw new Error(reply?.error || '取得元タブでAAC処理を開始できませんでした。');
+        return { ok: true, jobId: state.id };
+    } catch (error) {
+        await updateAAC(state.id, { phase: 'error', error: error.message });
+        throw error;
+    }
+}
+
+async function handleSaveReady(message, state, editorSave) {
+    if (!editorSave || state.owner !== 'nicopocket' || message.owner !== state.owner
+        || message.mime !== 'audio/mp4' || message.filename !== state.title + '.m4a'
+        || typeof message.url !== 'string' || !message.url.startsWith('blob:' + chrome.runtime.getURL(''))) return { ok: false };
+    if (state.saveReadyAt || savingRequests.has(state.id)) return { ok: false, error: '保存要求は既に開始済みです。' };
+    savingRequests.add(state.id);
+    try {
+        await updateAAC(state.id, { phase: 'saving', saveUrl: message.url, saveReadyAt: Date.now(),
+            saveActivityAt: Date.now(), saveStatus: 'waiting', saveRequestCount: 1,
+            savedFilename: message.filename, savedMime: message.mime, savedExtension: '.m4a', saveCaller: 'pocket/save.js' });
+        const owners = (await chrome.storage.session.get('np:saveTargets'))['np:saveTargets'] || [];
+        await chrome.storage.session.set({ 'np:saveTargets': [...owners,
+            { id: state.id, owner: state.owner, url: message.url, filename: message.filename }].slice(-20) });
+        const current = (await chrome.storage.session.get('np:aacJob'))['np:aacJob'];
+        return { ok: current?.id === state.id && !terminalAAC(current) };
+    } finally { savingRequests.delete(state.id); }
+}
+
+async function handleJobEvent(message, state) {
+    if (!['acquiring', 'processing', 'saving', 'error'].includes(message.phase)) return { ok: true };
+    if (state.phase === 'saving' && ['acquiring', 'processing'].includes(message.phase)) return { ok: true };
+    const sourceDiscovery = sanitizeSourceDiscovery(message.sourceDiscovery);
+    const audioSelection = sanitizeAudioSelection(message.audioSelection, state.requestedQuality);
+    await updateAAC(state.id, {
+        ...(sourceDiscovery ? { sourceDiscovery } : {}),
+        ...(audioSelection ? { audioSelection } : {}),
+        ...(Number.isFinite(message.progress) ? { progress: Math.min(100, Math.max(0, message.progress)) } : {}),
+        phase: message.phase,
+        ...(typeof message.error === 'string' ? { error: message.error.slice(0, 500) } : {})
+    });
+    return { ok: true };
+}
+
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return;
-    if (message?.kind === 'np:aac-check-save' && sender.url === chrome.runtime.getURL('pocket/window.html')) {
-        void (async () => {
-            const state = (await chrome.storage.session.get('np:aacJob'))['np:aacJob'];
-            if (!state || state.id !== message.jobId || state.phase !== 'saving' || state.downloadId == null) return { ok: false };
-            const item = (await chrome.downloads.search({ id: state.downloadId }))[0];
-            if (!item) return { ok: false };
-            if (item.state === 'complete') await updateAAC(state.id, { phase: 'complete' });
-            else if (item.state === 'interrupted') await updateAAC(state.id, { phase: 'error', error: '保存が中断されました。Chromeの許可・保存先を確認して再試行してください。' });
-            else {
-                const bytes = Number.isFinite(item.bytesReceived) ? item.bytesReceived : 0;
-                const activity = bytes !== state.saveBytes ? Date.now() : state.saveActivityAt || state.saveReadyAt;
-                if (Date.now() - activity > NicoPocketPolicy.saveIdleTimeoutMs) {
-                    await updateAAC(state.id, { phase: 'error', error: '保存待ちがタイムアウトしました。Chromeの許可・保存先を確認して再試行してください。' });
-                } else await updateAAC(state.id, { saveBytes: bytes, saveActivityAt: activity,
-                    paused: item.paused === true, saveStatus: item.paused || !item.filename || bytes === 0 ? 'waiting' : 'writing' });
-            }
-            return { ok: true };
-        })().then(respond, () => respond({ ok: false }));
+    const isEditorWindow = sender.url === chrome.runtime.getURL('pocket/window.html');
+    if (message?.kind === 'np:aac-check-save' && isEditorWindow) {
+        handleCheckSave(message).then(respond, () => respond({ ok: false }));
         return true;
     }
-    if (message?.kind === 'np:aac-cancel' && sender.url === chrome.runtime.getURL('pocket/window.html')) {
-        void chrome.storage.session.get('np:aacJob').then(async stored => {
-            const state = stored['np:aacJob'];
-            if (state && state.id === message.jobId && !terminalAAC(state)) {
-                await updateAAC(state.id, { phase: 'error', error: '保存をキャンセルしました。再試行できます。' });
-            }
-            respond({ ok: true });
-        }).catch(() => respond({ ok: false }));
+    if (message?.kind === 'np:aac-cancel' && isEditorWindow) {
+        handleCancel(message).then(respond, () => respond({ ok: false }));
         return true;
     }
     if (message?.kind === 'np:aac-start') {
-        if (sender.url !== chrome.runtime.getURL('pocket/window.html')) return;
+        if (!isEditorWindow) return;
         if (startingAAC) { respond({ ok: false, error: '処理中です。' }); return; }
         startingAAC = true;
-        void (async () => {
-            const stored = await chrome.storage.session.get(['np:aacJob', 'np:videoContext']);
-            if (!terminalAAC(stored['np:aacJob'])) throw new Error('AACの処理中です。');
-            const context = stored['np:videoContext'];
-            if (!context || context.videoId !== message.videoId || context.sourceTabId !== message.sourceTabId
-                || context.sourceUrl !== message.sourceUrl) throw new Error('表示中の動画情報が変わりました。開き直してください。');
-            // JPEG bytes are forwarded for this request only, never stored in session state.
-            const candidate = message.artwork;
-            const bytes = candidate?.bytes;
-            const artwork = candidate && candidate.videoId === context.videoId
-                && candidate.sourceTabId === context.sourceTabId && candidate.sourceUrl === context.sourceUrl
-                && candidate.thumbnailUrl === context.thumbnailUrl && Array.isArray(bytes)
-                && bytes.length >= 4 && bytes.length <= NicoPocketPolicy.artworkMaxBytes
-                && bytes.every(value => Number.isInteger(value) && value >= 0 && value <= 255)
-                && bytes[0] === 255 && bytes[1] === 216 && bytes.at(-2) === 255 && bytes.at(-1) === 217
-                ? bytes : null;
-            const state = { owner: 'nicopocket', id: crypto.randomUUID(), phase: 'starting', videoId: context.videoId,
-                requestedQuality: message.quality === 'high' ? 'high' : 'standard',
-                sourceTabId: context.sourceTabId, title: NicoPocketTitle.normalize(message.title, context.videoId), startedAt: Date.now(),
-                metadata: { uploader: context.uploader, sourceUrl: context.sourceUrl,
-                    genre: context.genre, videoTags: context.videoTags, series: context.series, registeredAt: context.registeredAt,
-                    metadataEdits: NicoPocketMetadata.normalizeEdits(message.metadataEdits) } };
-            await chrome.storage.session.set({ 'np:aacJob': state });
-            try {
-                // Receiver verifies the current watch ID again immediately before execution.
-                const reply = await chrome.tabs.sendMessage(context.sourceTabId, {
-                    kind: 'np:aac-run', jobId: state.id, videoId: context.videoId, title: state.title, metadata: state.metadata, artwork, requestedQuality: state.requestedQuality, audioQualities: context.audioQualities
-                }, { frameId: 0 });
-                if (!reply?.ok) throw new Error(reply?.error || '取得元タブでAAC処理を開始できませんでした。');
-                return { ok: true, jobId: state.id };
-            } catch (error) {
-                await updateAAC(state.id, { phase: 'error', error: error.message });
-                throw error;
-            }
-        })().then(respond, error => respond({ ok: false, error: error.message || '取得開始に失敗しました。' }))
+        handleStart(message)
+            .then(respond, error => respond({ ok: false, error: error.message || '取得開始に失敗しました。' }))
             .finally(() => { startingAAC = false; });
         return true;
     }
-    const editorSave = message?.kind === 'np:aac-save-ready' && sender.url === chrome.runtime.getURL('pocket/window.html');
+    const editorSave = message?.kind === 'np:aac-save-ready' && isEditorWindow;
     if (!['np:aac-event', 'np:aac-save-ready'].includes(message?.kind)
         || (!editorSave && (!sender.tab || sender.frameId !== 0))) return;
     void (async () => {
         const stored = await chrome.storage.session.get('np:aacJob');
         const state = stored['np:aacJob'];
         if (!state || state.id !== message.jobId || (!editorSave && state.sourceTabId !== sender.tab.id) || terminalAAC(state)) return { ok: false };
-        if (message.kind === 'np:aac-save-ready') {
-            if (!editorSave || state.owner !== 'nicopocket' || message.owner !== state.owner
-                || message.mime !== 'audio/mp4' || message.filename !== state.title + '.m4a'
-                || typeof message.url !== 'string' || !message.url.startsWith('blob:' + chrome.runtime.getURL(''))) return { ok: false };
-            if (state.saveReadyAt || savingRequests.has(state.id)) return { ok: false, error: '保存要求は既に開始済みです。' };
-            savingRequests.add(state.id);
-            try {
-                await updateAAC(state.id, { phase: 'saving', saveUrl: message.url, saveReadyAt: Date.now(),
-                    saveActivityAt: Date.now(), saveStatus: 'waiting', saveRequestCount: 1,
-                    savedFilename: message.filename, savedMime: message.mime, savedExtension: '.m4a', saveCaller: 'pocket/save.js' });
-                const owners = (await chrome.storage.session.get('np:saveTargets'))['np:saveTargets'] || [];
-                await chrome.storage.session.set({ 'np:saveTargets': [...owners,
-                    { id: state.id, owner: state.owner, url: message.url, filename: message.filename }].slice(-20) });
-                const current = (await chrome.storage.session.get('np:aacJob'))['np:aacJob'];
-                return { ok: current?.id === state.id && !terminalAAC(current) };
-            } finally { savingRequests.delete(state.id); }
-        } else if (['acquiring', 'processing', 'saving', 'error'].includes(message.phase)) {
-            if (state.phase === 'saving' && ['acquiring', 'processing'].includes(message.phase)) return { ok: true };
-            const source = message.sourceDiscovery;
-            const stages = ['checking', 'initialization_pending', 'system_message_pending', 'hls_url_missing',
-                'source_ready', 'master_playlist_pending', 'master_playlist_missing', 'master_playlist_ready', 'audio_playlist_pending', 'audio_playlist_missing',
-                'audio_rendition_missing', 'audio_selection_failed', 'audio_source_ready', 'video_playlist_ready', 'source_invalidated'];
-            const sourceDiscovery = source && stages.includes(source.stage) ? {
-                stage: source.stage, masterAvailable: source.masterAvailable === true,
-                systemMessageAvailable: source.systemMessageAvailable === true,
-                audioCandidateCount: Number.isFinite(source.audioCandidateCount) ? Math.min(100, Math.max(0, source.audioCandidateCount)) : 0,
-                uiRestored: source.uiRestored === true, failed: source.failed === true
-            } : undefined;
-            const selection = message.audioSelection;
-            const audioSelection = selection ? { requestedQuality: state.requestedQuality,
-                selectedAudioId: typeof selection.selectedAudioId === 'string' && /^audio-[a-zA-Z0-9.-]+$/.test(selection.selectedAudioId) ? selection.selectedAudioId.slice(0, 100) : null,
-                selectedBitrate: Number.isFinite(selection.selectedBitrate) && selection.selectedBitrate > 0 ? selection.selectedBitrate : null,
-                fallback: selection.fallback === true } : undefined;
-            await updateAAC(state.id, { ...(sourceDiscovery ? { sourceDiscovery } : {}), ...(audioSelection ? { audioSelection } : {}),
-                ...(Number.isFinite(message.progress) ? { progress: Math.min(100, Math.max(0, message.progress)) } : {}),
-                phase: message.phase, ...(typeof message.error === 'string' ? { error: message.error.slice(0, 500) } : {}) });
-        }
-        return { ok: true };
+        return message.kind === 'np:aac-save-ready'
+            ? handleSaveReady(message, state, editorSave)
+            : handleJobEvent(message, state);
     })().then(respond, () => respond({ ok: false }));
     return true;
 });

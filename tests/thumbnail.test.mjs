@@ -169,6 +169,7 @@ function createArtworkEnv({ fetchImpl, createImageBitmapImpl } = {}) {
     const { exported } = loadScripts(
         [
             'nico_downloader/pocket/policy.js',
+            'nico_downloader/pocket/modal-guard.js',
             'nico_downloader/pocket/artwork.js',
         ],
         {

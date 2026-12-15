@@ -82,3 +82,38 @@ test('NicoPocketAudioQuality.select excludes unavailable qualities and returns n
     ];
     assert.equal(NicoPocketAudioQuality.select(mixedRenditions, qualities, 'high'), null);
 });
+
+test('NicoPocketAudioQuality.rewriteMasterManifest keeps only selected audio rendition and rewrites STREAM-INF AUDIO group', () => {
+    const manifest = [
+        '#EXTM3U',
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-128",NAME="128k",URI="https://example.com/audio-128.m3u8"',
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-192",NAME="192k",URI="https://example.com/audio-192.m3u8"',
+        '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="ja",URI="https://example.com/subs.m3u8"',
+        '#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO="audio-128"',
+        'https://example.com/video.m3u8',
+    ].join('\n');
+
+    const rewritten = NicoPocketAudioQuality.rewriteMasterManifest(
+        manifest,
+        'https://example.com/audio-192.m3u8'
+    );
+    assert.ok(rewritten);
+    assert.equal(rewritten.includes('audio-128.m3u8'), false);
+    assert.equal(rewritten.includes('audio-192.m3u8'), true);
+    assert.equal(rewritten.includes('TYPE=SUBTITLES'), true);
+    assert.equal(rewritten.includes(',AUDIO="audio-192"'), true);
+
+    // Returns null when URI is not found, inputs are invalid, or STREAM-INF AUDIO is absent
+    assert.equal(
+        NicoPocketAudioQuality.rewriteMasterManifest(manifest, 'https://example.com/missing.m3u8'),
+        null
+    );
+    assert.equal(NicoPocketAudioQuality.rewriteMasterManifest('', 'https://example.com/audio-192.m3u8'), null);
+    assert.equal(
+        NicoPocketAudioQuality.rewriteMasterManifest(
+            '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-192",URI="https://example.com/a.m3u8"',
+            'https://example.com/a.m3u8'
+        ),
+        null
+    );
+});

@@ -49,6 +49,12 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         return;
     }
     // Whitelist fields rather than retaining watch JSON or arbitrary message data.
+    const normalizedThumbnailUrl = NicoPocketPolicy.normalizeThumbnailUrl(data.thumbnailUrl);
+    const rawThumbnailCandidates = Array.isArray(data.thumbnailCandidates) ? data.thumbnailCandidates : [];
+    const thumbnailCandidates = NicoPocketPolicy.normalizeThumbnailCandidates(
+        normalizedThumbnailUrl ? [normalizedThumbnailUrl, ...rawThumbnailCandidates] : rawThumbnailCandidates
+    );
+    const thumbnailUrl = normalizedThumbnailUrl || thumbnailCandidates[0] || '';
     const context = {
         videoId: data.videoId, sourceUrl, title: data.title.slice(0, 500),
         originalTitle: data.originalTitle.slice(0, 1000), uploader: data.uploader.slice(0, 500),
@@ -56,7 +62,8 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         videoTags: NicoPocketMetadata.normalizeTags(data.videoTags),
         series: typeof data.series === 'string' ? data.series.trim().slice(0, 500) : '',
         registeredAt: typeof data.registeredAt === 'string' ? data.registeredAt.trim().slice(0, 100) : '',
-        thumbnailUrl: NicoPocketPolicy.normalizeThumbnailUrl(data.thumbnailUrl),
+        thumbnailUrl,
+        thumbnailCandidates,
         audioQualities: data.audioQualities.slice(0, 30).map(audio => ({
             id: typeof audio?.id === 'string' ? audio.id.slice(0, 100) : '',
             available: audio?.available === true,

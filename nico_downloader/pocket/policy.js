@@ -6,13 +6,31 @@ globalThis.NicoPocketPolicy = Object.freeze({
     artworkInputMaxBytes: 10 * 1024 * 1024,
     artworkMaxBytes: 2 * 1024 * 1024,
     saveIdleTimeoutMs: 10 * 60 * 1000,
-    artworkAllowedHosts: Object.freeze(['nicovideo.cdn.nimg.jp', 'tn.smilevideo.jp']),
+    artworkAllowedHosts: Object.freeze(['nicovideo.cdn.nimg.jp', 'tn.smilevideo.jp', 'img.cdn.nimg.jp']),
     normalizeThumbnailUrl(value) {
         if (typeof value !== 'string') return '';
+        const trimmed = value.trim();
+        if (!trimmed) return '';
         try {
-            const url = new URL(value);
-            if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
-            return NicoPocketPolicy.artworkAllowedHosts.includes(url.hostname.toLowerCase()) ? url.href : '';
+            const url = new URL(trimmed);
+            if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password || url.port) return '';
+            if (!NicoPocketPolicy.artworkAllowedHosts.includes(url.hostname.toLowerCase())) return '';
+            if (url.protocol === 'http:') url.protocol = 'https:';
+            return url.href;
         } catch { return ''; }
+    },
+    normalizeThumbnailCandidates(values, maxCount = 10) {
+        const limit = Number.isInteger(maxCount) && maxCount > 0 ? maxCount : 10;
+        const list = Array.isArray(values) ? values : [values];
+        const seen = new Set();
+        const result = [];
+        for (const value of list) {
+            const normalized = NicoPocketPolicy.normalizeThumbnailUrl(value);
+            if (!normalized || seen.has(normalized)) continue;
+            seen.add(normalized);
+            result.push(normalized);
+            if (result.length >= limit) break;
+        }
+        return result;
     }
 });

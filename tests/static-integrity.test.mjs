@@ -54,7 +54,11 @@ test('manifest.json invariants and referenced files exist', () => {
     assert.deepEqual([...(manifest.permissions ?? [])].sort(), ['downloads', 'storage']);
     assert.deepEqual(
         [...(manifest.host_permissions ?? [])].sort(),
-        ['https://nicovideo.cdn.nimg.jp/*', 'https://tn.smilevideo.jp/*']
+        [
+            'https://img.cdn.nimg.jp/*',
+            'https://nicovideo.cdn.nimg.jp/*',
+            'https://tn.smilevideo.jp/*',
+        ]
     );
 
     const referencedFiles = new Set();

@@ -80,7 +80,8 @@ const NicoPocketArtwork = (() => {
             : state?.edited ? '動画サムネイルの切り抜き結果を保存します。' : '動画サムネイルを使用中です。1:1の正方形に編集できます。');
         autoSource.textContent = state?.sourceMode === 'local' ? '動画サムネイルに戻す' : '動画サムネイルを再取得';
         localSource.textContent = state?.sourceMode === 'local' ? '別のローカル画像を選択' : 'ローカル画像を選択';
-        autoSource.disabled = !state?.thumbnailUrl || loading || exporting || Boolean(editor?.downloading);
+        const hasAutoCandidate = Boolean(state?.thumbnailUrl || state?.thumbnailCandidates?.length);
+        autoSource.disabled = !hasAutoCandidate || loading || exporting || Boolean(editor?.downloading);
         localSource.disabled = !state || exporting || Boolean(editor?.downloading);
         edit.disabled = !bitmap || loading || exporting || Boolean(editor?.downloading);
         window.dispatchEvent(new Event('np:artwork-change'));
@@ -105,6 +106,12 @@ const NicoPocketArtwork = (() => {
             loading = false; summary();
         } finally { next?.close(); }
     }
+    function resolveCandidates(target) {
+        if (!target) return [];
+        const primary = NicoPocketPolicy.normalizeThumbnailUrl(target.thumbnailUrl);
+        const list = Array.isArray(target.thumbnailCandidates) ? target.thumbnailCandidates : [];
+        return NicoPocketPolicy.normalizeThumbnailCandidates(primary ? [primary, ...list] : list);
+    }
     async function load(target) {
         const version = ++generation;
         controller?.abort(); controller = new AbortController();
@@ -112,13 +119,28 @@ const NicoPocketArtwork = (() => {
         loading = true; summary();
         const deadline = setTimeout(() => request.abort(), 20000);
         try {
-            const safeUrl = NicoPocketPolicy.normalizeThumbnailUrl(target.thumbnailUrl);
-            if (!safeUrl) throw new Error('画像URLを確認できませんでした。');
-            const response = await fetch(safeUrl, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: request.signal });
-            if (!response.ok) throw new Error('画像を取得できませんでした。');
-            const blob = await response.blob();
-            if (blob.size > NicoPocketPolicy.artworkInputMaxBytes) throw new Error('画像サイズが大きすぎます。');
-            await installBlob(target, blob, 'auto', '', version);
+            const candidates = resolveCandidates(target);
+            if (!candidates.length) throw new Error('画像URLを確認できませんでした。');
+            let loaded = false;
+            for (const safeUrl of candidates) {
+                if (request.signal.aborted || version !== generation || state !== target) break;
+                try {
+                    const response = await fetch(safeUrl, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: request.signal });
+                    if (!response.ok) continue;
+                    const blob = await response.blob();
+                    if (request.signal.aborted || version !== generation || state !== target) break;
+                    if (blob.size > NicoPocketPolicy.artworkInputMaxBytes) continue;
+                    await installBlob(target, blob, 'auto', '', version);
+                    if (version !== generation || state !== target) return;
+                    loaded = true;
+                    break;
+                } catch {
+                    if (request.signal.aborted || version !== generation || state !== target) break;
+                }
+            }
+            if (!loaded && version === generation && state === target) {
+                loading = false; summary('画像を読み込めませんでした。Artworkを編集から再試行できます。');
+            }
         } catch (error) {
             if (version === generation && state === target) {
                 loading = false; summary('画像を読み込めませんでした。Artworkを編集から再試行できます。');
@@ -144,17 +166,19 @@ const NicoPocketArtwork = (() => {
     }
     function setContext(context, nextEditor) {
         editor = nextEditor;
-        const key = context ? JSON.stringify([context.sourceTabId, context.videoId, context.sourceUrl, context.thumbnailUrl]) : '';
+        const candidates = resolveCandidates(context);
+        const key = context ? JSON.stringify([context.sourceTabId, context.videoId, context.sourceUrl, context.thumbnailUrl || '', candidates]) : '';
         if (state?.key === key) return;
         generation++; release();
         if (dialog.open) dialog.close();
         draft = dragging = null; exporting = loading = false;
         state = context ? { key, videoId: context.videoId, sourceTabId: context.sourceTabId,
             sourceUrl: context.sourceUrl, thumbnailUrl: context.thumbnailUrl || '',
+            thumbnailCandidates: candidates,
             sourceMode: 'auto', sourceName: '', zoom: 1, x: 0, y: 0, edited: false, blob: null, mime: 'image/jpeg', width: SIZE, height: SIZE } : null;
         editor.artwork = state;
         summary();
-        if (state?.thumbnailUrl) pendingLoad = load(state); else pendingLoad = null;
+        if (state?.thumbnailUrl || state?.thumbnailCandidates?.length) pendingLoad = load(state); else pendingLoad = null;
     }
     function clamp() {
         const side = Math.min(bitmap.width, bitmap.height) / draft.zoom;
@@ -205,7 +229,7 @@ const NicoPocketArtwork = (() => {
         if (file) pendingLoad = loadLocalFile(file);
     });
     autoSource.addEventListener('click', () => {
-        if (state?.thumbnailUrl) pendingLoad = load(state);
+        if (state?.thumbnailUrl || state?.thumbnailCandidates?.length) pendingLoad = load(state);
     });
     document.getElementById('artwork-cancel').addEventListener('click', () => dialog.close());
     dialog.addEventListener('close', () => {

@@ -15,7 +15,8 @@
   ],
   "host_permissions": [
     "https://nicovideo.cdn.nimg.jp/*",
-    "https://tn.smilevideo.jp/*"
+    "https://tn.smilevideo.jp/*",
+    "https://img.cdn.nimg.jp/*"
   ],
   "web_accessible_resources": [
     {

@@ -327,6 +327,16 @@ test('artwork.js reports error only when all thumbnail candidates fail', async (
     assert.equal(editor.artwork.thumbnailUrl, c1);
     assert.equal(elements.get('artwork-state').textContent, '読み込み失敗');
     assert.equal(elements.get('artwork-auto-source').disabled, false);
+
+    // Ensure artwork dialog stops keydown propagation (prevents bubbling to shell/window)
+    let keydownStopped = false;
+    elements.get('artwork-dialog').dispatchEvent({
+        type: 'keydown',
+        key: 'a',
+        preventDefault() {},
+        stopPropagation() { keydownStopped = true; },
+    });
+    assert.equal(keydownStopped, true);
 });
 
 test('background.js np:open-editor normalizes thumbnailCandidates and aligns thumbnailUrl', async () => {

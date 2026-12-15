@@ -26,7 +26,7 @@ const NicoPocketArtwork = (() => {
         focusSelector: 'button:not(:disabled), input:not(:disabled), [tabindex="0"]',
         focusFallback: () => canvas,
         shellEvents: ['click', 'pointerdown', 'mousedown', 'keydown', 'wheel', 'input', 'change'],
-        dialogStopEvents: ['click', 'pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mouseup', 'input', 'change', 'keyup']
+        dialogStopEvents: ['click', 'pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mouseup', 'input', 'change', 'keydown', 'keyup']
     });
     dialog.addEventListener('wheel', event => {
         event.stopPropagation();

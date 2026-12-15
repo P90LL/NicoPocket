@@ -84,16 +84,18 @@ test('NicoPocketModalGuard manages activate/restore, blocks shell events, traps 
     assert.equal(prevented, true);
     assert.equal(stopped, true);
 
-    // Tab wraps from last to first
+    // Tab wraps from last to first and stops keydown propagation on dialog
     document.activeElement = lastCtrl;
     let tabPrevented = false;
+    let tabStopped = false;
     dialog.emit('keydown', {
         key: 'Tab',
         shiftKey: false,
         preventDefault() { tabPrevented = true; },
-        stopPropagation() {},
+        stopPropagation() { tabStopped = true; },
     });
     assert.equal(tabPrevented, true);
+    assert.equal(tabStopped, true);
     assert.equal(firstCtrl.focusedCount, 2);
 
     // Empty controls list does not throw on Tab

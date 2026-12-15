@@ -132,7 +132,7 @@ async function DownEncoder(NicoDownloader, m3u8s, Nicovideo) {
 
   //https://github.com/naari3/nico-downloader-ffmpeg/blob/main/src/background.ts  //偉大なる@_naari_氏による協力に感謝いたします
   let file = null;
-  
+  try {
   const core = await createFFmpegCore({
     printErr: (e) => {
       DebugPrint(`FFMPEG:${e}`);
@@ -222,7 +222,7 @@ async function DownEncoder(NicoDownloader, m3u8s, Nicovideo) {
         promises = []; // バッチが完了したらpromises配列をクリア
         
         // ガベージコレクションを強制実行
-        if (window.gc) {
+        if (typeof window !== "undefined" && window.gc) {
           window.gc();
         }
         
@@ -253,11 +253,12 @@ async function DownEncoder(NicoDownloader, m3u8s, Nicovideo) {
   const m3u8name = m3u8s[m3u8s.length - 1];
   NicoDownloader.ButtonTextWrite("結合処理中");
 
-  Transcode(core, m3u8name, NicoDownloader, Nicovideo).then(() => {
-    NicoDownloader.VideoDownloadingReset(); // ダウンロード中をリセット
-  });
+  await Transcode(core, m3u8name, NicoDownloader, Nicovideo);
 
   return true;
+  } finally {
+    NicoDownloader.VideoDownloadingReset(); // ダウンロード中をリセット
+  }
 }
 
 ////////////////////////////////////////////////////////////////////////
@@ -375,24 +376,34 @@ function Option_setLoading(name) {
  */
 ////////////////////////////////////////////////////////////////////////
 async function fetch_retry(url, NicoDownloader, options, n) {
-  try {
-    DebugPrint("fetchurl: " + url);
-    let fetched = await fetch(url, options);
-    if (fetched.status === 200) {
-      return fetched;
-    } else {
-      DebugPrint("retry:" + url);
-      NicoDownloader.DownloadFaultNumberAdd();
-      sleep(1000);
-      return await fetch_retry(url, NicoDownloader, options, n - 1);
-    }
-  } catch (err) {
-    NicoDownloader.DownloadFaultNumberAdd();
-    sleep(1000);
-    DebugPrint("retry:" + url);
-    if (n === 1) throw err;
-    return await fetch_retry(url, NicoDownloader, options, n - 1);
+  const remaining = Number.isInteger(n) && n > 0 ? n : 1;
+  if (options?.signal?.aborted) {
+    const abortErr = new Error("The operation was aborted.");
+    abortErr.name = "AbortError";
+    throw abortErr;
   }
+  DebugPrint("fetchurl: " + url);
+  let fetched;
+  try {
+    fetched = await fetch(url, options);
+  } catch (err) {
+    if (options?.signal?.aborted || err?.name === "AbortError") throw err;
+    NicoDownloader.DownloadFaultNumberAdd();
+    DebugPrint("retry:" + url);
+    if (remaining <= 1) throw err;
+    await sleep(1000);
+    return await fetch_retry(url, NicoDownloader, options, remaining - 1);
+  }
+  if (fetched.status === 200) {
+    return fetched;
+  }
+  NicoDownloader.DownloadFaultNumberAdd();
+  DebugPrint("retry:" + url);
+  if (remaining <= 1) {
+    throw new Error(`HTTPエラー (${fetched.status})`);
+  }
+  await sleep(1000);
+  return await fetch_retry(url, NicoDownloader, options, remaining - 1);
 }
 
 ////////////////////////////////////////////////////////////////////////
@@ -402,10 +413,7 @@ async function fetch_retry(url, NicoDownloader, options, n) {
  */
 ////////////////////////////////////////////////////////////////////////
 function sleep(waitMsec) {
-  var startMsec = new Date();
-
-  // 指定ミリ秒間だけループさせる（CPUは常にビジー状態）
-  while (new Date() - startMsec < waitMsec);
+  return new Promise(resolve => setTimeout(resolve, waitMsec));
 }
 
 ////////////////////////////////////////////////////////////////////////
@@ -417,48 +425,17 @@ function sleep(waitMsec) {
 ////////////////////////////////////////////////////////////////////////
 function parseFFmpegProgress(output, NicoDownloader) {
   // メモリ不足エラーを検出
-  if (output.includes("Array buffer allocation failed") || 
-      output.includes("RangeError") || 
+  if (output.includes("Array buffer allocation failed") ||
+      output.includes("RangeError") ||
       output.includes("out of memory")) {
     console.error("メモリ不足エラーが検出されました");
     NicoDownloader.ButtonTextWrite("メモリ不足エラー");
     return;
   }
 
-  // フレーム数の進捗を検出
+  // フレーム数または時間の進捗を検出してボタンに表示
   const frameMatch = output.match(/frame=\s*(\d+)/);
-  if (frameMatch) {
-    const currentFrame = parseInt(frameMatch[1]);
-    // 進捗ログの頻度を制限（100フレームごと）
-    if (currentFrame % 100 === 0) {
-    }
-  }
-
-  // 時間の進捗を検出 (time=00:01:23.45 形式)
   const timeMatch = output.match(/time=(\d{2}:\d{2}:\d{2}\.\d{2})/);
-  if (timeMatch) {
-    const currentTime = timeMatch[1];
-  }
-
-  // 速度情報を検出
-  const speedMatch = output.match(/speed=\s*([\d.]+)x/);
-  if (speedMatch) {
-    const speed = parseFloat(speedMatch[1]);
-  }
-
-  // ビットレート情報を検出
-  const bitrateMatch = output.match(/bitrate=\s*([\d.]+)kbits\/s/);
-  if (bitrateMatch) {
-    const bitrate = parseFloat(bitrateMatch[1]);
-  }
-
-  // ファイルサイズ情報を検出
-  const sizeMatch = output.match(/size=\s*(\d+)kB/);
-  if (sizeMatch) {
-    const size = parseInt(sizeMatch[1]);
-  }
-
-  // 進捗パーセンテージを推定してボタンに表示
   if (frameMatch || timeMatch) {
     NicoDownloader.ButtonTextWrite(`変換中 (${timeMatch ? timeMatch[1] : 'フレーム ' + frameMatch[1]})`);
   }

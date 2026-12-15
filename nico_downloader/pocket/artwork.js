@@ -39,6 +39,7 @@ const NicoPocketArtwork = (() => {
         if (event.key === 'Escape') { event.preventDefault(); dialog.close(); return; }
         if (event.key !== 'Tab') return;
         const controls = [...dialog.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]')];
+        if (!controls.length) return;
         const first = controls[0], last = controls.at(-1);
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
@@ -269,6 +270,7 @@ const NicoPocketArtwork = (() => {
     stage.addEventListener('pointermove', event => {
         if (!draft || exporting || dragging?.id !== event.pointerId) return;
         const side = clamp(); const width = canvas.getBoundingClientRect().width;
+        if (!width) return;
         draft.x -= (event.clientX - dragging.x) * side / width;
         draft.y -= (event.clientY - dragging.y) * side / width;
         dragging.x = event.clientX; dragging.y = event.clientY; draw();
